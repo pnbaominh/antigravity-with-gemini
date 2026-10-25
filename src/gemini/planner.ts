@@ -205,6 +205,7 @@ export class GeminiPlanner {
     workspaceRoot?: string;
     model?: string;
     continueConversation?: boolean;
+    segmentedMode?: "task" | "chat";
   }): Promise<RefinedPlanResult> {
     const isGreenfield =
       !params.gitStatus ||
@@ -355,7 +356,7 @@ Format requirement: Directly begin your response with "# Plan: [Title]". Do not 
       thinkingBudget: 8192,
       model: targetModel,
       continueConversation: params.continueConversation ?? false,
-      segmentedMode: "task",
+      segmentedMode: params.segmentedMode ?? "task",
     });
 
     const draftMarkdown = draftResponse.text;
@@ -669,25 +670,64 @@ Thank you.`;
     const phaseRegex = /(?:###|##)\s*Phase\s*(\d+[:.]?\s*[^\n]+)([\s\S]*?)(?=(?:###|##)\s*Phase|\n##\s+[^\n]+|$)/gi;
     let match: RegExpExecArray | null;
 
-    while ((match = phaseRegex.exec(cleanMarkdown)) !== null) {
-      const phaseName = match[1].trim();
-      const content = match[2];
-
+    const extractTasksAndVerif = (content: string) => {
       const tasks: string[] = [];
-      const taskRegex = /- \[ \]\s*([^\n]+)/g;
+      const taskRegex = /- \[(?: |x|X)\]\s*([^\n]+)/g;
       let taskMatch: RegExpExecArray | null;
       while ((taskMatch = taskRegex.exec(content)) !== null) {
         tasks.push(taskMatch[1].trim());
       }
 
-      const verifMatch = content.match(/\*\*Verification:\*\*\s*([^\n]+)/i);
-      const verification = verifMatch ? verifMatch[1].trim() : "Run tests and verify build.";
+      if (tasks.length === 0) {
+        const lines = content.split("\n");
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (
+            /^[-*]\s+/.test(trimmed) &&
+            !trimmed.toLowerCase().includes("verification") &&
+            !trimmed.toLowerCase().includes("pert:")
+          ) {
+            tasks.push(trimmed.replace(/^[-*]\s+/, "").trim());
+          }
+        }
+      }
+
+      const verifMatch =
+        content.match(/\*\*Verification:\*\*\s*([^\n]+)/i) ||
+        content.match(/(?:\*\*Verification(?:\s*Command)?(?:\s*Phase\s*\d+)?:\*\*|Verification(?:\s*Command)?(?:\s*Phase\s*\d+)?:\s*|Lệnh kiểm thử:\s*)([^\n]+)/i) ||
+        content.match(/(?:Verification(?:\s*Command)?(?:\s*Phase\s*\d+)?:\s*\n(?:```(?:bash|sh|cmd|powershell)?\s*\n)?([^\n`]+))/i);
+      const verification = verifMatch ? (verifMatch[1] || "").trim() : "Run tests and verify build.";
+
+      return { tasks, verification };
+    };
+
+    while ((match = phaseRegex.exec(cleanMarkdown)) !== null) {
+      const phaseName = match[1].trim();
+      const content = match[2];
+      const { tasks, verification } = extractTasksAndVerif(content);
 
       phases.push({
         phase: phaseName,
         tasks,
         verification,
       });
+    }
+
+    if (phases.length === 0) {
+      const fallbackRegex =
+        /(?:^|\n)(?:###|##|\*\*|[-*]\s*)?Phase\s*(\d+[:.]?\s*[^\n]+)([\s\S]*?)(?=(?:\n(?:###|##|\*\*|[-*]\s*)?Phase\s*\d+|\n##\s+[^\n]+|$))/gi;
+      let fbMatch: RegExpExecArray | null;
+      while ((fbMatch = fallbackRegex.exec(cleanMarkdown)) !== null) {
+        const phaseName = fbMatch[1].replace(/\*\*$/, "").trim();
+        const content = fbMatch[2];
+        const { tasks, verification } = extractTasksAndVerif(content);
+
+        phases.push({
+          phase: phaseName,
+          tasks,
+          verification,
+        });
+      }
     }
 
     return phases;

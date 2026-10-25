@@ -66,6 +66,12 @@ Build resilient browser automation bridge.
     expect(planResult.phases).toHaveLength(1);
     expect(planResult.phases[0].phase).toContain("Setup");
     expect(mockWebClient.generate).toHaveBeenCalled();
+    expect(mockWebClient.generate).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        segmentedMode: "task",
+      })
+    );
   });
 
   it("should detect Vietnamese and English backend refusal messages accurately", () => {
@@ -90,6 +96,35 @@ Build resilient browser automation bridge.
         "# Plan: Microservices Migration\nDRI: lead_architect\n## 1. AS-IS State & System Architecture Blueprint"
       )
     ).toBe(false);
+  });
+
+  it("should export complete selectors for Task Mode onboarding modals and progress states", async () => {
+    const {
+      ONBOARDING_MODAL_SELECTORS,
+      STOP_AND_PROGRESS_SELECTORS,
+      RESPONSE_CONTAINER_SELECTORS,
+    } = await import("../src/browser/gemini-web-client.js");
+
+    // Task mode onboarding modals
+    expect(ONBOARDING_MODAL_SELECTORS).toContain("Hãy bắt đầu nào");
+    expect(ONBOARDING_MODAL_SELECTORS).toContain("Tiếp tục");
+    expect(ONBOARDING_MODAL_SELECTORS).toContain("Bắt đầu");
+    expect(ONBOARDING_MODAL_SELECTORS).toContain("Continue");
+    expect(ONBOARDING_MODAL_SELECTORS).toContain("Get started");
+    expect(ONBOARDING_MODAL_SELECTORS).toContain(".spark-onboarding-fre-panel");
+
+    // Progress and stop selectors
+    expect(STOP_AND_PROGRESS_SELECTORS).toContain("button[aria-label*=\"Stop\"]");
+    expect(STOP_AND_PROGRESS_SELECTORS).toContain("button[aria-label*=\"Dừng\"]");
+    expect(STOP_AND_PROGRESS_SELECTORS).toContain("task-progress");
+    expect(STOP_AND_PROGRESS_SELECTORS).toContain("task-runner-card");
+    expect(STOP_AND_PROGRESS_SELECTORS).toContain(".spark-task-in-progress");
+
+    // Response containers
+    expect(RESPONSE_CONTAINER_SELECTORS).toContain("message-content");
+    expect(RESPONSE_CONTAINER_SELECTORS).toContain(".spark-task-result");
+    expect(RESPONSE_CONTAINER_SELECTORS).toContain("artifact-view");
+    expect(RESPONSE_CONTAINER_SELECTORS).toContain("ms-canvas");
   });
 
   it("should configure default preferred model to 4 Argon", () => {

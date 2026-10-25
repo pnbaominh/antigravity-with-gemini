@@ -356,6 +356,33 @@ Implement hardened Redis caching with DistributedLock to prevent stampede.
     expect(phases[0].tasks.length).toBeGreaterThan(0);
     expect(phases[0].verification).toContain("npm test");
   });
+
+  it("should parse phases cleanly even when Phase headings lack ### markdown prefix", () => {
+    const unformattedPlan = `# Plan: Windows Optimization
+1. AS-IS State
+Phase 1: Foundation Module & Schema
+- [ ] Task 1.1: Setup contracts
+Verification Command Phase 1:
+npm.cmd test tests/unit/domain.test.ts
+
+Phase 2: OS Adapters
+- [ ] Task 2.1: Implement runner
+Verification Command Phase 2:
+npm.cmd test tests/unit/infra.test.ts
+`;
+    const dummyClient = {} as GeminiThinkingClient;
+    const planner = new GeminiPlanner(dummyClient);
+
+    // @ts-expect-error - testing private parsePhases method
+    const phases = planner.parsePhases(unformattedPlan);
+    expect(phases).toHaveLength(2);
+    expect(phases[0].phase).toContain("1: Foundation Module & Schema");
+    expect(phases[0].tasks).toEqual(["Task 1.1: Setup contracts"]);
+    expect(phases[0].verification).toBe("npm.cmd test tests/unit/domain.test.ts");
+    expect(phases[1].phase).toContain("2: OS Adapters");
+    expect(phases[1].tasks).toEqual(["Task 2.1: Implement runner"]);
+    expect(phases[1].verification).toBe("npm.cmd test tests/unit/infra.test.ts");
+  });
 });
 
 

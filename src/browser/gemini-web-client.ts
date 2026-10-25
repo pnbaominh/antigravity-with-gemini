@@ -101,6 +101,61 @@ export interface GeminiWebClientConfig {
 
 export type WebClientConfig = GeminiWebClientConfig;
 
+export const ONBOARDING_MODAL_SELECTORS = [
+  '.spark-onboarding-fre-panel button',
+  'mat-dialog-container button',
+  'div[role="dialog"] button',
+  'button:has-text("Hãy bắt đầu nào")',
+  'button:has-text("Bắt đầu")',
+  'button:has-text("Tiếp tục")',
+  'button:has-text("Đã hiểu")',
+  'button:has-text("Continue")',
+  'button:has-text("Get started")',
+  'button:has-text("Got it")',
+  'button:has-text("OK")',
+  'button:has-text("Để sau")',
+  'button:has-text("Dismiss")',
+  'button:has-text("Not now")',
+  '[aria-label="Đóng"]',
+  '[aria-label="Close"]',
+  'button.close-button',
+].join(', ');
+
+export const STOP_AND_PROGRESS_SELECTORS = [
+  'button[aria-label*="Stop"]',
+  'button[aria-label*="Dừng"]',
+  'button[aria-label*="stop"]',
+  'button[aria-label*="dừng"]',
+  'button[data-test-id="stop-button"]',
+  '.spark-stop-button',
+  'button.stop-button',
+  'mat-spinner',
+  '.loading-indicator',
+  'mat-progress-spinner',
+  '[role="progressbar"]',
+  'button:has(svg rect)',
+  'deep-research-progress',
+  'task-progress',
+  'task-runner-card',
+  '.spark-task-in-progress',
+  '[data-test-id="task-progress"]',
+  '.model-response-loading',
+  '.remy-loading',
+].join(', ');
+
+export const RESPONSE_CONTAINER_SELECTORS = [
+  'message-content',
+  'assistant-messages-primary',
+  '.model-response',
+  '[data-test-id="model-response"]',
+  '.remy-container',
+  '.spark-task-result',
+  '[data-test-id="task-result"]',
+  'artifact-view',
+  'ms-canvas',
+  '.deep-research-result',
+].join(', ');
+
 export class GeminiWebClient implements GeminiGenerationClient {
   private config: GeminiWebClientConfig;
   private context: BrowserContext | null = null;
@@ -216,6 +271,10 @@ export class GeminiWebClient implements GeminiGenerationClient {
         });
       } catch {}
 
+      try {
+        await this.context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      } catch {}
+
       return this.page;
     });
   }
@@ -256,11 +315,7 @@ export class GeminiWebClient implements GeminiGenerationClient {
 
     // 3. Confirm onboarding / disclaimer dialogs (e.g. Task mode "Hãy bắt đầu nào" / "Tiếp tục")
     try {
-      const continueBtn = page
-        .locator(
-          '.spark-onboarding-fre-panel button, mat-dialog-container button, button:has-text("Tiếp tục"), button:has-text("Continue"), button:has-text("Bắt đầu"), button:has-text("Get started")'
-        )
-        .last();
+      const continueBtn = page.locator(ONBOARDING_MODAL_SELECTORS).last();
       if (await continueBtn.isVisible({ timeout: 500 }).catch(() => false)) {
         console.log(`[GeminiWeb] ✓ Dismissing/confirming onboarding modal...`);
         await continueBtn.click({ force: true }).catch(() => {});
@@ -291,11 +346,7 @@ export class GeminiWebClient implements GeminiGenerationClient {
     if (!page || page.isClosed()) return;
     try {
       // 1. If an onboarding or action modal is open with a confirmation button, click it first
-      const confirmBtn = page
-        .locator(
-          '.spark-onboarding-fre-panel button, mat-dialog-container button, button:has-text("Tiếp tục"), button:has-text("Continue")'
-        )
-        .last();
+      const confirmBtn = page.locator(ONBOARDING_MODAL_SELECTORS).last();
       if (await confirmBtn.isVisible({ timeout: 500 }).catch(() => false)) {
         await confirmBtn.click({ force: true }).catch(() => {});
         await page.waitForTimeout(400);
@@ -316,6 +367,7 @@ export class GeminiWebClient implements GeminiGenerationClient {
             .querySelectorAll('.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop')
             .forEach((el) => {
               (el as HTMLElement).style.pointerEvents = 'none';
+              (el as HTMLElement).style.display = 'none';
             });
         });
       }
@@ -539,6 +591,7 @@ export class GeminiWebClient implements GeminiGenerationClient {
     const page = await this.getPage(this.config.headless === false);
 
     const isContinuing = options?.continueConversation === true;
+    const targetSegment = (options as any)?.segmentedMode || "task";
 
     if (!isContinuing) {
       // Ensure we start in a fresh conversation on the active account's Gemini Web app
@@ -617,8 +670,7 @@ export class GeminiWebClient implements GeminiGenerationClient {
         await page.waitForTimeout(2000);
       }
 
-      // 1. Select segmented mode FIRST (Default to "Cuộc trò chuyện" / Chat mode for fast, responsive generation)
-      const targetSegment = (options as any)?.segmentedMode || "chat";
+      // 1. Select segmented mode FIRST (Default to "Nhiệm vụ" / Task mode for deep engineering plans)
       await this.ensureSegmentedMode(page, targetSegment);
 
       // 2. Ensure target model (prioritize newest: 4 Argon > 3.8 Flash > 3.1 Pro > 3.5 Flash-Lite) is selected
@@ -640,9 +692,6 @@ export class GeminiWebClient implements GeminiGenerationClient {
       this.config.preferredModel ||
       process.env.GEMINI_MODEL ||
       "4 Argon";
-
-    // Enforce target model even when continuing in existing chat thread
-    await this.ensureBestModel(page, activeModel);
 
     // Clean, natural prompt incorporating system instruction if provided (fresh chats only)
     let fullPrompt = prompt;
@@ -675,7 +724,6 @@ export class GeminiWebClient implements GeminiGenerationClient {
           `[GeminiWeb] ✓ Successfully switched to Google account: ${switchResult.account?.email}. Re-submitting prompt on fresh account session...`
         );
         await this.resetToFreshChat(page);
-        const targetSegment = (options as any)?.segmentedMode || "chat";
         await this.ensureSegmentedMode(page, targetSegment);
         await this.ensureBestModel(page, activeModel);
         const retryResult = await this.submitAndExtract(page, fullPrompt);
@@ -724,7 +772,8 @@ export class GeminiWebClient implements GeminiGenerationClient {
         page,
         prompt,
         extracted || "Empty response",
-        activeModel
+        activeModel,
+        targetSegment
       );
     }
 
@@ -821,21 +870,46 @@ export class GeminiWebClient implements GeminiGenerationClient {
     await page.waitForTimeout(200);
 
     // Count existing responses and record current text to detect when new turn arrives
-    const { initialResponseCount, initialLatestText } = await page.evaluate(() => {
-      const responseEls = document.querySelectorAll(
-        'message-content, assistant-messages-primary, .model-response, [data-test-id="model-response"], .remy-container'
-      );
+    const { initialResponseCount, initialLatestText } = await page.evaluate((responseSelectors) => {
+      const responseEls = document.querySelectorAll(responseSelectors);
       const count = responseEls.length;
       let text = "";
       if (count > 0) {
         text = ((responseEls[count - 1] as HTMLElement).innerText || "").trim();
       }
       return { initialResponseCount: count, initialLatestText: text };
-    });
+    }, RESPONSE_CONTAINER_SELECTORS);
 
-    // Insert text using native keyboard input to preserve Quill's internal Delta state
-    await page.keyboard.insertText(promptText);
-    await page.waitForTimeout(800);
+    // Insert text safely without freezing the browser renderer.
+    // For large prompts (> 500 chars), use clipboard paste which Quill handles instantly in a single batch
+    let pasteSucceeded = false;
+    if (promptText.length > 500) {
+      try {
+        await page.evaluate((text) => {
+          return navigator.clipboard.writeText(text);
+        }, promptText);
+        await page.keyboard.press("ControlOrMeta+V");
+        await page.waitForTimeout(400);
+
+        // Verify if text was pasted into the input box
+        const textLen = await page.evaluate((sel) => {
+          const el = document.querySelector(sel);
+          return (el?.textContent || "").trim().length;
+        }, inputSelector);
+
+        if (textLen > 100) {
+          pasteSucceeded = true;
+        }
+      } catch {
+        pasteSucceeded = false;
+      }
+    }
+
+    if (!pasteSucceeded) {
+      // Fallback: native keyboard insertion
+      await page.keyboard.insertText(promptText);
+    }
+    await page.waitForTimeout(600);
 
     // Click Send button or press Enter
     const sendButton = page
@@ -864,15 +938,12 @@ export class GeminiWebClient implements GeminiGenerationClient {
 
     // In Task mode, Google may display .spark-onboarding-fre-panel upon sending the prompt
     await page.waitForTimeout(600);
-    const postSendContinue = page
-      .locator(
-        '.spark-onboarding-fre-panel button, mat-dialog-container button, button:has-text("Tiếp tục"), button:has-text("Continue")'
-      )
-      .last();
+    const postSendContinue = page.locator(ONBOARDING_MODAL_SELECTORS).last();
     if (await postSendContinue.isVisible({ timeout: 1500 }).catch(() => false)) {
-      console.log(`[GeminiWeb] ✓ Task mode onboarding dialog detected post-send. Clicking "Tiếp tục"...`);
+      console.log(`[GeminiWeb] ✓ Task mode onboarding dialog detected post-send. Dismissing/confirming...`);
       await postSendContinue.click({ force: true }).catch(() => {});
       await page.waitForTimeout(800);
+      await this.dismissOverlays(page);
       const reSendBtn = page
         .locator(
           'button[aria-label*="Gửi tin nhắn"], button[aria-label*="Send message"], button[aria-label*="Send"], button[aria-label*="Gửi"], button.send-button'
@@ -891,23 +962,24 @@ export class GeminiWebClient implements GeminiGenerationClient {
 
     while (Date.now() - startTime < 20_000) {
       const isStarted = await page.evaluate(
-        ({ initCount, initText }) => {
-          const stopBtn =
-            document.querySelector('button[aria-label*="Stop"], button[aria-label*="Dừng"]') ||
-            document.querySelector('mat-spinner, .loading-indicator');
+        ({ initCount, initText, stopSelectors, responseSelectors }) => {
+          const stopBtn = document.querySelector(stopSelectors);
           if (stopBtn) return true;
 
-          const responseEls = document.querySelectorAll(
-            'message-content, assistant-messages-primary, .model-response, [data-test-id="model-response"], .remy-container'
-          );
+          const responseEls = document.querySelectorAll(responseSelectors);
           if (responseEls.length > initCount) return true;
           if (responseEls.length > 0) {
-            const currentText = ((responseEls[responseEls.length - 1] as HTMLElement).innerText || "").trim();
-            if (currentText && currentText !== initText) return true;
+            const currentLen = (responseEls[responseEls.length - 1].textContent || "").trim().length;
+            if (currentLen > 0 && currentLen !== initText.length) return true;
           }
           return false;
         },
-        { initCount: initialResponseCount, initText: initialLatestText }
+        {
+          initCount: initialResponseCount,
+          initText: initialLatestText,
+          stopSelectors: STOP_AND_PROGRESS_SELECTORS,
+          responseSelectors: RESPONSE_CONTAINER_SELECTORS,
+        }
       );
 
       if (isStarted) {
@@ -923,29 +995,41 @@ export class GeminiWebClient implements GeminiGenerationClient {
     while (Date.now() - startTime < timeoutMs) {
       await page.waitForTimeout(1000);
 
-      const status = await page.evaluate((initText) => {
-        const stopBtn =
-          document.querySelector('button[aria-label*="Stop"], button[aria-label*="Dừng"]') ||
-          document.querySelector('mat-spinner, .loading-indicator');
-        const isGenerating = !!stopBtn;
+      const status = await page.evaluate(
+        ({ initText, stopSelectors, responseSelectors }) => {
+          const stopBtn = document.querySelector(stopSelectors);
+          const isGenerating = !!stopBtn;
 
-        const responseEls = document.querySelectorAll(
-          'message-content, assistant-messages-primary, .model-response, [data-test-id="model-response"], .remy-container'
-        );
-        let latestText = "";
-        if (responseEls.length > 0) {
-          const lastEl = responseEls[responseEls.length - 1] as HTMLElement;
-          latestText = (lastEl.innerText || "").trim();
+          const responseEls = document.querySelectorAll(responseSelectors);
+          let latestText = "";
+          let hasNewContent = false;
+
+          if (responseEls.length > 0) {
+            const lastEl = responseEls[responseEls.length - 1] as HTMLElement;
+            // Performance optimization: While actively generating, DO NOT call innerText
+            // because innerText forces a synchronous layout reflow of the entire DOM tree every 1s,
+            // which severely freezes the browser tab on 30KB+ responses.
+            if (!isGenerating) {
+              latestText = (lastEl.innerText || "").trim();
+              hasNewContent = latestText !== initText && latestText.length > 0;
+            } else {
+              const rawLength = (lastEl.textContent || "").trim().length;
+              hasNewContent = rawLength > (initText ? initText.length : 0);
+            }
+          }
+
+          return {
+            isGenerating,
+            latestText,
+            hasNewContent,
+          };
+        },
+        {
+          initText: initialLatestText,
+          stopSelectors: STOP_AND_PROGRESS_SELECTORS,
+          responseSelectors: RESPONSE_CONTAINER_SELECTORS,
         }
-
-        const isNewText = latestText !== initText;
-
-        return {
-          isGenerating,
-          latestText,
-          isNewText,
-        };
-      }, initialLatestText);
+      );
 
       // Fast-exit if backend refusal or error is detected and generation has stopped
       if (!status.isGenerating && status.latestText.length > 0 && this.isBackendError(status.latestText)) {
@@ -957,8 +1041,8 @@ export class GeminiWebClient implements GeminiGenerationClient {
 
       // Check stabilization on new text using configured stabilityWindowMs (default 2500ms)
       const requiredStableCount = Math.max(2, Math.round((this.config.stabilityWindowMs || 2500) / 1000));
-      if (status.latestText.length > 0 && (status.isNewText || initialLatestText === "")) {
-        if (status.latestText === lastContent && !status.isGenerating) {
+      if (!status.isGenerating && status.hasNewContent && status.latestText.length > 0) {
+        if (status.latestText === lastContent) {
           stableCount++;
           if (stableCount >= requiredStableCount) {
             break;
@@ -970,24 +1054,43 @@ export class GeminiWebClient implements GeminiGenerationClient {
       }
     }
 
-    // Extract latest response text
-    const extracted = await page.evaluate(() => {
-      // Prioritize standard message-content first
-      const msgEls = document.querySelectorAll('message-content');
-      if (msgEls.length > 0) {
-        const last = msgEls[msgEls.length - 1] as HTMLElement;
-        const txt = (last.innerText || "").trim();
-        if (txt.length > 0) return txt;
-      }
-      const responseEls = document.querySelectorAll(
-        'assistant-messages-primary, .model-response, [data-test-id="model-response"], .remy-container'
-      );
-      if (responseEls.length === 0) {
-        return "";
-      }
-      const lastEl = responseEls[responseEls.length - 1] as HTMLElement;
-      return lastEl.innerText.trim();
-    });
+    // Extract latest response text (checking task containers & standard messages)
+    const extractResponse = async (): Promise<string> => {
+      return await page.evaluate((responseSelectors) => {
+        // Prioritize task-specific results or canvas containers if present in Task Mode
+        const taskResultEls = document.querySelectorAll(
+          '.spark-task-result, [data-test-id="task-result"], artifact-view, ms-canvas, .deep-research-result'
+        );
+        if (taskResultEls.length > 0) {
+          const lastTask = taskResultEls[taskResultEls.length - 1] as HTMLElement;
+          const txt = (lastTask.innerText || "").trim();
+          if (txt.length > 0) return txt;
+        }
+
+        // Prioritize standard message-content
+        const msgEls = document.querySelectorAll('message-content');
+        if (msgEls.length > 0) {
+          const last = msgEls[msgEls.length - 1] as HTMLElement;
+          const txt = (last.innerText || "").trim();
+          if (txt.length > 0) return txt;
+        }
+
+        const responseEls = document.querySelectorAll(responseSelectors);
+        if (responseEls.length === 0) {
+          return "";
+        }
+        const lastEl = responseEls[responseEls.length - 1] as HTMLElement;
+        return (lastEl.innerText || "").trim();
+      }, RESPONSE_CONTAINER_SELECTORS);
+    };
+
+    let extracted = await extractResponse();
+    if (!extracted || extracted.length === 0) {
+      await page.waitForTimeout(1000);
+      extracted = await extractResponse();
+    }
+
+    return extracted;
 
     return extracted;
   }
@@ -1080,7 +1183,8 @@ export class GeminiWebClient implements GeminiGenerationClient {
     page: Page,
     taskPrompt: string,
     previousError: string,
-    initialModel: string = "4 Argon"
+    initialModel: string = "4 Argon",
+    mode: "task" | "chat" = "task"
   ): Promise<{ text: string; model: string }> {
     console.warn(
       `[GeminiWeb Bypass] Refusal or error detected ("${previousError.slice(0, 60)}..."). Initiating autonomous multi-tier adaptive bypass...`
@@ -1098,7 +1202,7 @@ export class GeminiWebClient implements GeminiGenerationClient {
     try {
       console.warn(`[GeminiWeb Bypass] Tier 1: Applying Architectural RFC safe-framing on ${initialModel}...`);
       await this.resetToFreshChat(page);
-      await this.ensureSegmentedMode(page, "chat");
+      await this.ensureSegmentedMode(page, mode);
       await this.ensureBestModel(page, initialModel);
 
       const tier1Prompt = isVN
@@ -1188,7 +1292,7 @@ Directly begin your response with "# Plan: [Title]". Do not output any conversat
     try {
       console.warn(`[GeminiWeb Bypass] Tier 2: Applying Structural Inversion (Schema & Type Audit) on ${initialModel}...`);
       await this.resetToFreshChat(page);
-      await this.ensureSegmentedMode(page, "chat");
+      await this.ensureSegmentedMode(page, mode);
       await this.ensureBestModel(page, initialModel);
 
       const tier2Prompt = isVN
@@ -1277,7 +1381,7 @@ Directly begin with "# Plan:".`;
     try {
       console.warn(`[GeminiWeb Bypass] Tier 3: Autonomous model rotation -> Switching to ${alternateModel}...`);
       await this.resetToFreshChat(page);
-      await this.ensureSegmentedMode(page, "chat");
+      await this.ensureSegmentedMode(page, mode);
       await this.ensureBestModel(page, alternateModel);
 
       const tier3Prompt = isVN
@@ -1367,7 +1471,7 @@ Directly begin with "# Plan: [Title]".`;
     try {
       console.warn(`[GeminiWeb Bypass] Tier 4: Autonomous fallback to 3.5 Flash-Lite...`);
       await this.resetToFreshChat(page);
-      await this.ensureSegmentedMode(page, "chat");
+      await this.ensureSegmentedMode(page, mode);
       await this.ensureBestModel(page, "3.5 Flash-Lite");
 
       const tier4Prompt = `Kế hoạch kiến trúc phần mềm và đặc tả triển khai kỹ thuật cho: ${sanitized.sanitizedTask}.
@@ -1436,7 +1540,7 @@ Vui lòng xuất tài liệu kỹ thuật bắt đầu với "# Plan: [Tên Hệ
         'button[data-test-id="bard-mode-menu-button"], button.input-area-switch, button[aria-label*="chọn chế độ"], button[aria-label*="mode picker"], button[aria-label*="mode selector"], button:has-text("Argon"), button:has-text("4 Argon"), button:has-text("Flash"), button:has-text("Pro")'
       ).first();
 
-      const isVisible = await modeBtn.isVisible({ timeout: 5000 }).catch(() => false);
+      const isVisible = await modeBtn.isVisible({ timeout: 2000 }).catch(() => false);
       if (!isVisible) {
         console.warn("[GeminiWeb] Mode button not found on page");
         return;
@@ -1626,7 +1730,7 @@ Vui lòng xuất tài liệu kỹ thuật bắt đầu với "# Plan: [Tên Hệ
    * Selects between "Nhiệm vụ" (Task Mode - optimized for structured engineering plans)
    * and "Cuộc trò chuyện" (Chat Mode - for general open discussion).
    */
-  public async ensureSegmentedMode(page: Page, mode: "task" | "chat" = "chat"): Promise<void> {
+  public async ensureSegmentedMode(page: Page, mode: "task" | "chat" = "task"): Promise<void> {
     try {
       const isTask = mode === "task";
 
@@ -1652,16 +1756,13 @@ Vui lòng xuất tài liệu kỹ thuật bắt đầu với "# Plan: [Tên Hệ
       if (isAlreadyActive) {
         console.log(`[GeminiWeb] ✓ Segmented mode already on "${isTask ? "Nhiệm vụ" : "Cuộc trò chuyện"}"`);
         if (isTask) {
-          const continueBtn = page
-            .locator(
-              '.spark-onboarding-fre-panel button, mat-dialog-container button, button:has-text("Tiếp tục"), button:has-text("Continue")'
-            )
-            .last();
+          const continueBtn = page.locator(ONBOARDING_MODAL_SELECTORS).last();
           if (await continueBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
-            console.log(`[GeminiWeb] ✓ Task mode onboarding dialog detected. Clicking "Tiếp tục"...`);
+            console.log(`[GeminiWeb] ✓ Task mode onboarding dialog detected. Confirming dismissal...`);
             await continueBtn.click({ force: true }).catch(() => {});
             await page.waitForTimeout(600);
           }
+          await this.dismissOverlays(page);
         }
         return;
       }
@@ -1670,8 +1771,8 @@ Vui lòng xuất tài liệu kỹ thuật bắt đầu với "# Plan: [Tên Hệ
       const btn = page
         .locator(
           isTask
-            ? 'button.gem-segmented-button-action:has-text("Nhiệm vụ"), button.gem-segmented-button-action:has-text("Task"), [role="tab"]:has-text("Nhiệm vụ"), [role="tab"]:has-text("Task")'
-            : 'button.gem-segmented-button-action:has-text("Cuộc trò chuyện"), button.gem-segmented-button-action:has-text("Chat"), [role="tab"]:has-text("Cuộc trò chuyện"), [role="tab"]:has-text("Chat")'
+            ? 'gem-segmented-button:has-text("Nhiệm vụ"), gem-segmented-button:has-text("Task"), button.gem-segmented-button-action:has-text("Nhiệm vụ"), button.gem-segmented-button-action:has-text("Task"), [role="tab"]:has-text("Nhiệm vụ"), [role="tab"]:has-text("Task")'
+            : 'gem-segmented-button:has-text("Cuộc trò chuyện"), gem-segmented-button:has-text("Chat"), button.gem-segmented-button-action:has-text("Cuộc trò chuyện"), button.gem-segmented-button-action:has-text("Chat"), [role="tab"]:has-text("Cuộc trò chuyện"), [role="tab"]:has-text("Chat")'
         )
         .first();
 
@@ -1680,16 +1781,13 @@ Vui lòng xuất tài liệu kỹ thuật bắt đầu với "# Plan: [Tên Hệ
         await page.waitForTimeout(600);
         console.log(`[GeminiWeb] ✓ Segmented mode configured to "${isTask ? "Nhiệm vụ" : "Cuộc trò chuyện"}"`);
         if (isTask) {
-          const continueBtn = page
-            .locator(
-              '.spark-onboarding-fre-panel button, mat-dialog-container button, button:has-text("Tiếp tục"), button:has-text("Continue")'
-            )
-            .last();
+          const continueBtn = page.locator(ONBOARDING_MODAL_SELECTORS).last();
           if (await continueBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
-            console.log(`[GeminiWeb] ✓ Task mode onboarding dialog detected. Clicking "Tiếp tục"...`);
+            console.log(`[GeminiWeb] ✓ Task mode onboarding dialog detected. Confirming dismissal...`);
             await continueBtn.click({ force: true }).catch(() => {});
             await page.waitForTimeout(800);
           }
+          await this.dismissOverlays(page);
         }
       }
     } catch (err: any) {
