@@ -117,9 +117,11 @@ program
 program
   .command("accounts")
   .description("List logged-in Google accounts and check usage limit / quota status")
-  .action(async () => {
+  .option("--remove <email>", "Exclude and remove a Google account from G2A rotation")
+  .option("--restore <email>", "Allow a previously excluded Google account again")
+  .action(async (options) => {
     const ws = path.resolve(program.opts().workspace);
-    await accountsCommand(ws);
+    await accountsCommand(ws, options);
   });
 
 program

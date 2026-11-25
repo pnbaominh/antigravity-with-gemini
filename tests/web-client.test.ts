@@ -116,6 +116,7 @@ Build resilient browser automation bridge.
     // Progress and stop selectors
     expect(STOP_AND_PROGRESS_SELECTORS).toContain("button[aria-label*=\"Stop\"]");
     expect(STOP_AND_PROGRESS_SELECTORS).toContain("button[aria-label*=\"Dừng\"]");
+    expect(STOP_AND_PROGRESS_SELECTORS).toContain("button[aria-label*=\"Ngừng\"]");
     expect(STOP_AND_PROGRESS_SELECTORS).toContain("task-progress");
     expect(STOP_AND_PROGRESS_SELECTORS).toContain("task-runner-card");
     expect(STOP_AND_PROGRESS_SELECTORS).toContain(".spark-task-in-progress");
@@ -131,6 +132,23 @@ Build resilient browser automation bridge.
     const client = new GeminiWebClient();
     // @ts-expect-error - inspect private config
     expect(client.config.preferredModel).toBe("4 Argon");
+  });
+
+  it("should map legacy and new Gemini Web model aliases to current UI tiers", async () => {
+    const { resolveWebModelTier, STOP_AND_PROGRESS_SELECTORS } = await import(
+      "../src/browser/gemini-web-client.js"
+    );
+
+    expect(resolveWebModelTier("4 Argon")).toBe("neon");
+    expect(resolveWebModelTier("4 Neon")).toBe("neon");
+    expect(resolveWebModelTier("3.1 Pro")).toBe("neon");
+    expect(resolveWebModelTier("3.8 Flash")).toBe("hydrogen");
+    expect(resolveWebModelTier("4 Hydrogen")).toBe("hydrogen");
+    expect(resolveWebModelTier("3.5 Flash-Lite")).toBe("auto");
+    expect(resolveWebModelTier("Tự động")).toBe("auto");
+
+    // Ensure overly broad bare button:has(svg rect) selector is not present
+    expect(STOP_AND_PROGRESS_SELECTORS).not.toContain("button:has(svg rect)");
   });
 
   describe("AsyncMutex & Resilience Utilities", () => {

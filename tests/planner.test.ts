@@ -383,6 +383,27 @@ npm.cmd test tests/unit/infra.test.ts
     expect(phases[1].tasks).toEqual(["Task 2.1: Implement runner"]);
     expect(phases[1].verification).toBe("npm.cmd test tests/unit/infra.test.ts");
   });
+
+  it("should fall back to local RulesEngine audit when maxDurationMs leaves insufficient budget for remote audit", async () => {
+    const mockClient = {
+      generate: vi.fn().mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+        return { text: sampleArchitectPlan, model: "4 Neon" };
+      }),
+    } as unknown as GeminiThinkingClient;
+
+    const planner = new GeminiPlanner(mockClient);
+    const result = await planner.createPlan({
+      task: "Build distributed Redis cache",
+      workspaceSummary: "Project: test-repo",
+      maxDurationMs: 25,
+    });
+
+    expect(mockClient.generate).toHaveBeenCalledTimes(1);
+    expect(result.audit?.verdict).toBe("APPROVED");
+    expect(result.audit?.score).toBe(92);
+    expect(result.title).toBe("Distributed Redis Cache with TTL Invalidation");
+  });
 });
 
 

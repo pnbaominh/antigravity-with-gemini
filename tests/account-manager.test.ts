@@ -250,5 +250,51 @@ describe("GoogleAccountManager", () => {
     expect(discovered[1].index).toBe(1);
     expect(manager.getState().accounts).toHaveLength(2);
   });
+
+  it("should exclude an email permanently from accounts list, discovery, and rotation", async () => {
+    const manager = new GoogleAccountManager(tempDir);
+    manager.upsertAccount({ index: 1, email: "keep@gmail.com", hasLimitReached: false });
+    manager.upsertAccount({ index: 4, email: "drop@gmail.com", hasLimitReached: false });
+
+    const removed = manager.excludeAccount("drop@gmail.com");
+    expect(removed.removed).toHaveLength(1);
+    expect(removed.excludedEmails).toContain("drop@gmail.com");
+    expect(manager.isEmailExcluded("DROP@gmail.com")).toBe(true);
+    expect(manager.getState().accounts.map((a) => a.email)).toEqual(["keep@gmail.com"]);
+
+    // Attempting to re-upsert excluded account should be ignored
+    manager.upsertAccount({ index: 4, email: "drop@gmail.com", hasLimitReached: false });
+    expect(manager.getState().accounts.map((a) => a.email)).toEqual(["keep@gmail.com"]);
+
+    // Reloading from disk preserves excludedEmails and keeps activeAccountIndex valid
+    const reloaded = new GoogleAccountManager(tempDir);
+    expect(reloaded.isEmailExcluded("drop@gmail.com")).toBe(true);
+    expect(reloaded.getState().activeAccountIndex).toBe(1);
+
+    // Rotation probes should skip excluded account at index 4 and never re-add it
+    let visitedUrl = "https://gemini.google.com/u/1/app";
+    const mockPage: any = {
+      isClosed: () => false,
+      url: () => visitedUrl,
+      goto: async (url: string) => {
+        visitedUrl = url;
+      },
+      waitForTimeout: async () => {},
+      evaluate: async () => {
+        if (visitedUrl.includes("/u/1/")) {
+          return { hasLimit: true, ariaLabel: "Google Account: Keep (keep@gmail.com)", innerText: "" };
+        }
+        if (visitedUrl.includes("/u/4/")) {
+          return { hasLimit: false, ariaLabel: "Google Account: Drop (drop@gmail.com)", innerText: "" };
+        }
+        visitedUrl = "https://gemini.google.com/u/1/app";
+        return { hasLimit: true, ariaLabel: "Google Account: Keep (keep@gmail.com)", innerText: "" };
+      },
+    };
+
+    const rot = await reloaded.switchToNextAccount(mockPage);
+    expect(rot.success).toBe(false);
+    expect(reloaded.getState().accounts.some((a) => a.email === "drop@gmail.com")).toBe(false);
+  });
 });
 

@@ -5,6 +5,7 @@ export interface GenerateOptions {
   temperature?: number;
   continueConversation?: boolean;
   segmentedMode?: "task" | "chat";
+  timeoutMs?: number;
 }
 
 export interface GenerateResult {

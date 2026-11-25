@@ -70,6 +70,7 @@ Perform an adversarial, thorough code review. Identify any critical flaws, misse
       systemInstruction,
       thinkingBudget: 8192,
       model: params.model,
+      segmentedMode: "chat",
     });
 
     const rawMarkdown = response.text;

@@ -42,7 +42,104 @@ export class GoogleAccountManager {
   }
 
   public getState(): AccountPoolState {
-    return { ...this.state };
+    return {
+      ...this.state,
+      accounts: [...this.state.accounts],
+      excludedEmails: [...(this.state.excludedEmails || [])],
+    };
+  }
+
+  private normalizeExcludedEmails(list: unknown): string[] {
+    if (!Array.isArray(list)) return [];
+    const unique = new Set<string>();
+    for (const item of list) {
+      if (typeof item === "string") {
+        const trimmed = item.trim().toLowerCase();
+        if (trimmed) unique.add(trimmed);
+      }
+    }
+    return Array.from(unique);
+  }
+
+  /**
+   * Synchronizes excludedEmails from accounts.json on disk so external removals
+   * (e.g. via CLI or manual edit) take effect even in long-lived MCP servers.
+   */
+  private syncExcludedEmailsFromDisk(): string[] {
+    const merged = new Set<string>(this.normalizeExcludedEmails(this.state.excludedEmails));
+    try {
+      if (fs.existsSync(this.stateFilePath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.stateFilePath, "utf-8"));
+        for (const email of this.normalizeExcludedEmails(parsed?.excludedEmails)) {
+          merged.add(email);
+        }
+      }
+    } catch {}
+    const list = Array.from(merged);
+    if (list.length > 0) {
+      this.state.excludedEmails = list;
+      this.state.accounts = this.state.accounts.filter((a) => !merged.has(a.email.toLowerCase()));
+      if (!this.state.accounts.some((a) => a.index === this.state.activeAccountIndex)) {
+        this.state.activeAccountIndex = this.state.accounts[0]?.index ?? 0;
+      }
+    }
+    return list;
+  }
+
+  public isEmailExcluded(email?: string | null): boolean {
+    if (!email) return false;
+    const normalized = email.trim().toLowerCase();
+    const excluded = this.syncExcludedEmailsFromDisk();
+    return excluded.includes(normalized);
+  }
+
+  public excludeAccount(emailOrIndex: string | number): {
+    removed: GoogleAccountInfo[];
+    excludedEmails: string[];
+  } {
+    const excluded = new Set<string>(this.syncExcludedEmailsFromDisk());
+    const removed: GoogleAccountInfo[] = [];
+    const targetLower = typeof emailOrIndex === "string" ? emailOrIndex.trim().toLowerCase() : null;
+
+    if (targetLower && targetLower.includes("@")) {
+      excluded.add(targetLower);
+    }
+
+    const kept: GoogleAccountInfo[] = [];
+    for (const acc of this.state.accounts) {
+      const matches =
+        (typeof emailOrIndex === "number" && acc.index === emailOrIndex) ||
+        (targetLower !== null && acc.email.toLowerCase() === targetLower);
+      if (matches) {
+        removed.push(acc);
+        excluded.add(acc.email.toLowerCase());
+      } else {
+        kept.push(acc);
+      }
+    }
+
+    this.state.accounts = kept;
+    this.state.excludedEmails = Array.from(excluded);
+    if (!kept.some((a) => a.index === this.state.activeAccountIndex)) {
+      this.state.activeAccountIndex = kept[0]?.index ?? 0;
+    }
+    this.saveState();
+    return {
+      removed,
+      excludedEmails: [...this.state.excludedEmails],
+    };
+  }
+
+  public includeAccount(email: string): boolean {
+    const target = email.trim().toLowerCase();
+    const current = this.syncExcludedEmailsFromDisk();
+    const next = current.filter((e) => e !== target);
+    const changed = next.length !== current.length;
+    this.state.excludedEmails = next.length > 0 ? next : undefined;
+    if (changed) {
+      this.saveState();
+    }
+    return changed;
   }
 
   public loadState(): AccountPoolState {
@@ -50,9 +147,20 @@ export class GoogleAccountManager {
       if (fs.existsSync(this.stateFilePath)) {
         const raw = fs.readFileSync(this.stateFilePath, "utf-8");
         const parsed = JSON.parse(raw);
+        const excludedEmails = this.normalizeExcludedEmails(parsed.excludedEmails);
+        const excludedSet = new Set(excludedEmails);
+        const accounts: GoogleAccountInfo[] = Array.isArray(parsed.accounts)
+          ? parsed.accounts.filter((a: any) => a?.email && !excludedSet.has(String(a.email).toLowerCase()))
+          : [];
+        let activeAccountIndex =
+          typeof parsed.activeAccountIndex === "number" ? parsed.activeAccountIndex : 0;
+        if (accounts.length > 0 && !accounts.some((a) => a.index === activeAccountIndex)) {
+          activeAccountIndex = accounts[0].index;
+        }
         return {
-          activeAccountIndex: typeof parsed.activeAccountIndex === "number" ? parsed.activeAccountIndex : 0,
-          accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+          activeAccountIndex,
+          accounts,
+          ...(excludedEmails.length > 0 ? { excludedEmails } : {}),
         };
       }
     } catch {
@@ -66,7 +174,14 @@ export class GoogleAccountManager {
 
   public saveState(): void {
     try {
-      fs.writeFileSync(this.stateFilePath, JSON.stringify(this.state, null, 2), "utf-8");
+      const payload: AccountPoolState = {
+        activeAccountIndex: this.state.activeAccountIndex,
+        accounts: this.state.accounts,
+      };
+      if (this.state.excludedEmails && this.state.excludedEmails.length > 0) {
+        payload.excludedEmails = this.state.excludedEmails;
+      }
+      fs.writeFileSync(this.stateFilePath, JSON.stringify(payload, null, 2), "utf-8");
     } catch (err: any) {
       console.warn(`[AccountManager] Notice: Could not save accounts.json: ${err?.message || err}`);
     }
@@ -248,8 +363,8 @@ export class GoogleAccountManager {
       plan = "Advanced";
     }
 
-    // Register / update current account in state
-    if (accountEmail) {
+    // Register / update current account in state unless explicitly excluded
+    if (accountEmail && !this.isEmailExcluded(accountEmail)) {
       this.upsertAccount({
         index: accountIndex,
         email: accountEmail,
@@ -272,10 +387,7 @@ export class GoogleAccountManager {
     };
   }
 
-  /**
-   * Reads current active account from page without modifying limits.
-   */
-  public async getCurrentAccount(page: Page): Promise<GoogleAccountInfo | null> {
+  private async readAccountFromPage(page: Page): Promise<GoogleAccountInfo | null> {
     if (!page || page.isClosed()) return null;
 
     const currentUrl = page.url();
@@ -318,7 +430,7 @@ export class GoogleAccountManager {
     }
 
     const existing = this.state.accounts.find((a) => a.email === parsed.email);
-    const info: GoogleAccountInfo = {
+    return {
       index: parsed.index ?? 0,
       email: parsed.email,
       name: parsed.name || existing?.name,
@@ -327,6 +439,17 @@ export class GoogleAccountManager {
       resetTime: existing?.resetTime ?? null,
       lastCheckedMs: Date.now(),
     };
+  }
+
+  /**
+   * Reads current active account from page without modifying limits.
+   */
+  public async getCurrentAccount(page: Page): Promise<GoogleAccountInfo | null> {
+    const info = await this.readAccountFromPage(page);
+    if (!info) return null;
+    if (this.isEmailExcluded(info.email)) {
+      return null;
+    }
 
     this.upsertAccount(info);
     this.state.activeAccountIndex = info.index;
@@ -369,7 +492,19 @@ export class GoogleAccountManager {
           continue;
         }
 
-        const currentAcc = await this.getCurrentAccount(page);
+        const rawAcc = await this.readAccountFromPage(page);
+        if (rawAcc && this.isEmailExcluded(rawAcc.email)) {
+          const emailLower = rawAcc.email.toLowerCase();
+          if (seenEmails.has(emailLower)) {
+            if (i > 0) break;
+          } else {
+            seenEmails.add(emailLower);
+            console.log(`[AccountManager] Skipping excluded account [${i}]: ${rawAcc.email}`);
+          }
+          continue;
+        }
+
+        const currentAcc = rawAcc ? await this.getCurrentAccount(page) : null;
 
         if (currentAcc && currentAcc.email) {
           const emailLower = currentAcc.email.toLowerCase();
@@ -400,6 +535,9 @@ export class GoogleAccountManager {
 
     if (discovered.length > 0) {
       this.state.accounts = discovered;
+      if (!discovered.some((a) => a.index === this.state.activeAccountIndex)) {
+        this.state.activeAccountIndex = discovered[0].index;
+      }
       this.saveState();
     }
 
@@ -459,7 +597,21 @@ export class GoogleAccountManager {
         };
       }
 
-      // Read account details on page
+      // Read account details on page without overwriting state if excluded
+      const rawAcc = await this.readAccountFromPage(page);
+      if (!rawAcc) {
+        return {
+          success: false,
+          reason: `Could not verify account identity on /u/${targetIndex}/app.`,
+        };
+      }
+      if (this.isEmailExcluded(rawAcc.email)) {
+        return {
+          success: false,
+          reason: `Account ${rawAcc.email} is excluded from G2A rotation.`,
+        };
+      }
+
       const current = await this.getCurrentAccount(page);
       if (!current) {
         return {
@@ -491,21 +643,21 @@ export class GoogleAccountManager {
     page: Page,
     handleCaptcha?: (page: Page) => Promise<void>
   ): Promise<{ success: boolean; account?: GoogleAccountInfo; reason?: string }> {
-    const current = await this.getCurrentAccount(page);
+    const current = await this.readAccountFromPage(page);
     const currentIndex = current?.index ?? this.state.activeAccountIndex;
 
     console.warn(
       `[AccountManager] Rotating away from account [${currentIndex}] (${current?.email || "active"}). Searching for alternative accounts...`
     );
 
-    // Mark current account as having limit reached
-    if (current) {
+    // Mark current account as having limit reached (unless excluded)
+    if (current && !this.isEmailExcluded(current.email)) {
       this.markAccountLimitReached(current.email);
     }
 
     // 1. First, check if we already have other registered accounts in state that do NOT have limit reached
     const candidateAccounts = this.state.accounts.filter(
-      (acc) => acc.index !== currentIndex && !acc.hasLimitReached
+      (acc) => acc.index !== currentIndex && !acc.hasLimitReached && !this.isEmailExcluded(acc.email)
     );
 
     for (const cand of candidateAccounts) {
@@ -532,7 +684,7 @@ export class GoogleAccountManager {
 
       // Skip if already confirmed exhausted
       const existing = this.state.accounts.find((a) => a.index === probeIndex);
-      if (existing && existing.hasLimitReached) {
+      if (existing && (existing.hasLimitReached || this.isEmailExcluded(existing.email))) {
         continue;
       }
 
@@ -559,6 +711,9 @@ export class GoogleAccountManager {
   }
 
   public upsertAccount(info: GoogleAccountInfo): void {
+    if (this.isEmailExcluded(info.email)) {
+      return;
+    }
     const existingIndex = this.state.accounts.findIndex(
       (a) => a.email.toLowerCase() === info.email.toLowerCase() || a.index === info.index
     );

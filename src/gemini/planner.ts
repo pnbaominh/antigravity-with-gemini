@@ -206,7 +206,13 @@ export class GeminiPlanner {
     model?: string;
     continueConversation?: boolean;
     segmentedMode?: "task" | "chat";
+    maxDurationMs?: number;
   }): Promise<RefinedPlanResult> {
+    const planStartMs = Date.now();
+    const getRemainingMs = (): number | undefined => {
+      if (!params.maxDurationMs) return undefined;
+      return Math.max(0, params.maxDurationMs - (Date.now() - planStartMs));
+    };
     const isGreenfield =
       !params.gitStatus ||
       params.gitStatus.includes("Not a git repository") ||
@@ -351,12 +357,16 @@ Format requirement: Directly begin your response with "# Plan: [Title]". Do not 
     const targetModel = params.model || process.env.GEMINI_MODEL || "4 Argon";
 
     // 1. Generate initial draft plan (Turn 1: starts fresh chat session unless continueConversation is requested)
+    const remainingBeforeDraft = getRemainingMs();
+    const draftTimeoutMs =
+      remainingBeforeDraft !== undefined ? Math.min(115_000, Math.max(45_000, remainingBeforeDraft - 20_000)) : undefined;
     const draftResponse = await this.client.generate(prompt, {
       systemInstruction,
       thinkingBudget: 8192,
       model: targetModel,
       continueConversation: params.continueConversation ?? false,
       segmentedMode: params.segmentedMode ?? "task",
+      ...(draftTimeoutMs !== undefined ? { timeoutMs: draftTimeoutMs } : {}),
     });
 
     const draftMarkdown = draftResponse.text;
@@ -379,31 +389,49 @@ Format requirement: Directly begin your response with "# Plan: [Title]". Do not 
       };
     }
 
-    // 2. Perform Adversarial Architect Audit (Self-Review within same thread)
-    const audit = await this.auditPlan({
-      task: params.task,
-      workspaceSummary: params.workspaceSummary,
-      draftMarkdown,
-      workspaceRoot: params.workspaceRoot,
-      model: targetModel,
-    });
-
+    const remainingBeforeAudit = getRemainingMs();
+    const draftValidation = RulesEngine.validateMarkdownPlan(draftMarkdown, params.workspaceRoot);
+    let audit: PlanReviewAudit;
     let finalMarkdown = draftMarkdown;
 
-    // 3. Perform Self-Correction in the EXACT SAME CHAT THREAD if audit detected issues or score < 90
-    if (
-      audit.verdict === "REFINED" ||
-      audit.score < 90 ||
-      !RulesEngine.validateMarkdownPlan(draftMarkdown, params.workspaceRoot).valid
-    ) {
-      finalMarkdown = await this.refinePlan({
+    if (remainingBeforeAudit !== undefined && remainingBeforeAudit < 40_000) {
+      // Insufficient budget left under MCP deadline: run deterministic local RulesEngine audit instead of risking 3m timeout
+      audit = {
+        score: draftValidation.valid && draftMarkdown.length >= 800 ? 92 : 70,
+        verdict: draftValidation.valid ? "APPROVED" : "REFINED",
+        critique: "Verified locally via RulesEngine within MCP execution budget.",
+        identifiedIssues: draftValidation.violations,
+        improvementsApplied: [],
+        rawReviewMarkdown: `Local RulesEngine verification (${draftValidation.violations.length} violation(s)).`,
+      };
+    } else {
+      // 2. Perform Adversarial Architect Audit (Self-Review within same thread)
+      audit = await this.auditPlan({
         task: params.task,
         workspaceSummary: params.workspaceSummary,
         draftMarkdown,
-        audit,
-        systemInstruction,
+        workspaceRoot: params.workspaceRoot,
         model: targetModel,
+        timeoutMs: remainingBeforeAudit !== undefined ? Math.max(30_000, remainingBeforeAudit - 10_000) : undefined,
       });
+
+      // 3. Perform Self-Correction in the EXACT SAME CHAT THREAD if audit detected issues or score < 90
+      const remainingBeforeRefine = getRemainingMs();
+      const canRefine = remainingBeforeRefine === undefined || remainingBeforeRefine >= 35_000;
+      if (
+        canRefine &&
+        (audit.verdict === "REFINED" || audit.score < 90 || !draftValidation.valid)
+      ) {
+        finalMarkdown = await this.refinePlan({
+          task: params.task,
+          workspaceSummary: params.workspaceSummary,
+          draftMarkdown,
+          audit,
+          systemInstruction,
+          model: targetModel,
+          timeoutMs: remainingBeforeRefine !== undefined ? Math.max(30_000, remainingBeforeRefine - 5_000) : undefined,
+        });
+      }
     }
 
     const parsedFinal = this.parsePlanOutput(finalMarkdown);
@@ -431,6 +459,7 @@ Format requirement: Directly begin your response with "# Plan: [Title]". Do not 
     draftMarkdown: string;
     workspaceRoot?: string;
     model?: string;
+    timeoutMs?: number;
   }): Promise<PlanReviewAudit> {
     // If draft is truncated, too short, or lacks required plan title, immediately reject and demand refinement
     const hasPlanTitle = /#*\s*Plan:/i.test(params.draftMarkdown);
@@ -496,6 +525,7 @@ Audit this plan with high engineering standards. If the plan is shallow, lacks c
         thinkingBudget: 8192,
         model: targetModel,
         continueConversation: true,
+        ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
       });
 
       const raw = reviewResponse.text;
@@ -581,6 +611,7 @@ Audit this plan with high engineering standards. If the plan is shallow, lacks c
     audit: PlanReviewAudit;
     systemInstruction: string;
     model?: string;
+    timeoutMs?: number;
   }): Promise<string> {
     const { sanitizedTask } = PromptSanitizer.sanitizeTask(params.task);
     const isVN =
@@ -631,6 +662,7 @@ Thank you.`;
         thinkingBudget: 8192,
         model: params.model,
         continueConversation: true,
+        ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
       });
 
       const refinedText = refinedResponse.text?.trim();

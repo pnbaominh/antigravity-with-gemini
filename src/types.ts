@@ -200,6 +200,7 @@ export type UsageLimitStatus = z.infer<typeof UsageLimitStatusSchema>;
 export const AccountPoolStateSchema = z.object({
   activeAccountIndex: z.number().int().min(0).default(0),
   accounts: z.array(GoogleAccountInfoSchema).default([]),
+  excludedEmails: z.array(z.string()).optional(),
 });
 
 export type AccountPoolState = z.infer<typeof AccountPoolStateSchema>;

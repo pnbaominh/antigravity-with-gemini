@@ -151,6 +151,7 @@ For each pillar, present 1-2 high-signal questions with structured selectable op
       systemInstruction,
       thinkingBudget: 8192,
       model: params.model || "4 Argon",
+      segmentedMode: "chat",
     });
 
     const rawMarkdown = response.text || "";

@@ -88,6 +88,7 @@ export function registerThinkingTools(
           workspaceRoot: targetRoot,
           model: targetModel,
           continueConversation,
+          maxDurationMs: 145_000,
         });
 
         const stored = targetHistory.savePlan({
@@ -389,6 +390,8 @@ export function registerThinkingTools(
         const response = await geminiClient.generate(prompt, {
           thinkingBudget: thinkingBudget || 8192,
           model: targetModel,
+          segmentedMode: "chat",
+          timeoutMs: 145_000,
         });
 
         return {

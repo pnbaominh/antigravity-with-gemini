@@ -211,9 +211,34 @@ export async function loginWebCommand(workspaceRoot: string, options?: { add?: b
   }
 }
 
-export async function accountsCommand(workspaceRoot: string) {
+export async function accountsCommand(
+  workspaceRoot: string,
+  options?: { remove?: string; restore?: string }
+) {
   console.log(pc.bold("\n👥 Google Accounts & Usage Status\n"));
   const webClient = new GeminiWebClient();
+
+  if (options?.remove) {
+    const res = webClient.accountManager.excludeAccount(options.remove);
+    console.log(pc.green(`✓ Đã loại bỏ và chặn tự động quét lại tài khoản: ${options.remove}`));
+    if (res.removed.length > 0) {
+      console.log(pc.dim(`  Đã xóa ${res.removed.length} mục khỏi accounts.json.`));
+    }
+    const updated = webClient.accountManager.getState();
+    console.log(pc.cyan(`  Active account index hiện tại: [${updated.activeAccountIndex}]\n`));
+    return;
+  }
+
+  if (options?.restore) {
+    const restored = webClient.accountManager.includeAccount(options.restore);
+    if (restored) {
+      console.log(pc.green(`✓ Đã bỏ chặn tài khoản: ${options.restore}. Chạy 'g2a accounts' để quét lại.\n`));
+    } else {
+      console.log(pc.yellow(`! Tài khoản ${options.restore} không nằm trong danh sách loại trừ.\n`));
+    }
+    return;
+  }
+
   try {
     const cachedState = webClient.accountManager.getState();
     if (cachedState.accounts.length > 0) {
